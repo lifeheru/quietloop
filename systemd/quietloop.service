@@ -1,0 +1,7 @@
+[Unit]
+Description=quietloop island shell (Quickshell)
+
+[Service]
+ExecStart=/usr/bin/qs -c quietloop
+Restart=on-failure
+RestartSec=1
