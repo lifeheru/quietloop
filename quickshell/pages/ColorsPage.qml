@@ -2,17 +2,51 @@ import QtQuick
 import Quickshell
 import "../core"
 import "../ui"
-import "../core/palettes.js" as Palettes
+import Quickshell.Io
 
-// Colour scheme picker. Enter applies it to the island and to Hyprland.
+// Colour scheme picker. Enter applies it to the island and every app via the
+// quietloop-theme script (which re-renders templates, swaps the active theme
+// and refreshes running apps). The list comes from the generated catalog
+// ~/.config/quietloop/current/themes.json and updates live when a theme is
+// added or removed.
 Item {
     id: root
+
+    readonly property string home: Quickshell.env("HOME")
+    readonly property string configHome: Quickshell.env("XDG_CONFIG_HOME") || (home + "/.config")
+
+    readonly property string catalogFile: configHome + "/quietloop/current/themes.json"
+
+    FileView {
+        id: catalogView
+        path: root.catalogFile
+        watchChanges: true
+        printErrors: false
+        onFileChanged: root.reloadCatalog()
+    }
+
+    property var order: []
+    property var all: {}
+
+    function reloadCatalog() {
+        root.order = []
+        root.all = {}
+        if (!catalogView.loaded || !catalogView.text()) return
+        var list
+        try { list = JSON.parse(catalogView.text()) } catch (e) { return }
+        for (var i = 0; i < list.length; ++i) {
+            var t = list[i]
+            root.order.push(t.id)
+            root.all[t.id] = t
+        }
+    }
+    Component.onCompleted: root.reloadCatalog()
 
     readonly property bool searchable: true
 
     readonly property var shown: {
         const q = Nav.query.trim().toLowerCase();
-        return Palettes.order.filter(n => q === "" || n.includes(q));
+        return root.order.filter(n => q === "" || n.includes(q));
     }
 
     function nav(dir) {
@@ -25,7 +59,9 @@ Item {
         if (name) Actions.applyPalette(name);
     }
 
-    Component.onCompleted: list.currentIndex = Math.max(0, shown.indexOf(Store.palette))
+    Component.onCompleted: {
+        list.currentIndex = Math.max(0, shown.indexOf(Store.palette))
+    }
 
     Connections {
         target: Nav
@@ -70,7 +106,7 @@ Item {
             required property string modelData
             required property int index
             readonly property bool current: ListView.isCurrentItem
-            readonly property var p: Palettes.all[modelData]
+            readonly property var t: root.all[modelData]
 
             width: list.width
             height: 54
@@ -90,14 +126,14 @@ Item {
                 width: 38
                 height: 38
                 radius: 10
-                color: row.p.bg
+                color: row.t ? row.t.bg : Theme.bg
 
                 Rectangle {
                     anchors.centerIn: parent
                     width: 16
                     height: 16
                     radius: 8
-                    color: row.p.accent
+                    color: row.t ? row.t.accent : Theme.accent
                 }
             }
 
@@ -119,7 +155,7 @@ Item {
                 spacing: 5
 
                 Repeater {
-                    model: row.p.swatches
+                    model: row.t ? row.t.swatches : Theme.accentFg ? [Theme.accentFg] : []
 
                     Rectangle {
                         required property string modelData

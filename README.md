@@ -21,7 +21,7 @@ Already inside Hyprland? `hyprctl reload && systemctl --user restart quietloop`.
 | Music | `Super + M` | previous / next / play-pause |
 | Calendar | `Super + ;` | |
 | Wallpapers | `Super + W` | carousel over `~/Pictures/wallpapers` |
-| Colour scheme | `Super + Shift + W` | recolours the island **and** Hyprland borders |
+| Colour scheme | `Super + Shift + W` | applies a global theme to the island, Hyprland, terminals, GTK apps and more |
 | Screenshot | `Super + P` | area, window or screen (hyprshot) |
 | Lock | `Super + Esc` | just type your password, dots fill the pill |
 | Power | `Super + Shift + Esc` | sleep, log out, lock, restart, shut down |
@@ -47,13 +47,42 @@ quickshell/               the whole shell, one process (qs -c quietloop)
 systemd/quietloop.service restarts the shell if it crashes
 ```
 
-The colour scheme is the one place the two halves meet: picking one in the island writes
-`~/.config/hypr/quietloop-colors.lua` and runs `hyprctl reload`.
+## Global colour schemes
+
+quietloop uses an Omarchy-style palette system:
+
+```
+themes/<name>/colors.toml       palette values (16 terminal colours, foreground, background, accent)
+themed/*.tpl                    reusable app templates
+~/.config/quietloop/current/    atomically generated active theme and catalog
+~/.local/bin/quietloop-theme    list / current / set / refresh / wire / sync-browser
+```
+
+Changing a theme with `Super + Shift + W` regenerates the active files and wires
+Hyprland, foot, Kitty, Alacritty, mako, fuzzel, GTK3/4, Zed, Neovim/Vim, btop,
+OpenCode and Chromium/Brave policy targets. Running apps are refreshed where
+supported. User palettes belong in `~/.config/quietloop/user-themes/<name>/` and
+user templates in `~/.config/quietloop/user-themed/`; theme files override templates.
+
+Useful commands:
+
+```bash
+quietloop-theme list
+quietloop-theme set rose-pine
+quietloop-theme refresh
+quietloop-theme current
+quietloop-theme sync-browser   # asks for sudo if browser policy directories need it
+```
+
+Set `QUIETLOOP_THEME_NO_RELOAD=1` for non-disruptive rendering/tests. OpenCode config files may be updated, but theme switching deliberately does not signal or stop the running OpenCode/OpenCode CLI process.
+
+Chromium/Brave browser policy needs `/etc/.../policies/managed` access. Run `quietloop-theme sync-browser` to install the policy when you are ready to enter sudo credentials.
 
 `install.sh` copies these files into `~/.config`; it does not symlink them. After pulling
 changes, re-run `./install.sh --no-packages` (or `./install.sh`) to update the copies.
 
-There is no custom binary and no Python. The only scripts are `install.sh` and the Lua config.
+There is no custom binary and no Python. The only scripts are `install.sh`, the Lua
+config, and the Bash `bin/quietloop-theme` CLI (installed to `~/.local/bin/quietloop-theme`).
 
 ## Versions (checked 2026-12-19 on archlinux.org)
 

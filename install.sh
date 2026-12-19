@@ -189,10 +189,19 @@ main() {
     copy_path "$REPO/quickshell"                   "$CONFIG/quickshell/quietloop"
     copy_path "$REPO/systemd/quietloop.service"    "$CONFIG/systemd/user/quietloop.service"
 
+    # Global colour-scheme assets are real copies, never symlinks.
+    mkdir -p "$CONFIG/quietloop" "$HOME/.local/bin"
+    copy_path "$REPO/themes"                       "$CONFIG/quietloop/themes"
+    copy_path "$REPO/themed"                       "$CONFIG/quietloop/themed"
+    copy_path "$REPO/bin/quietloop-theme"           "$HOME/.local/bin/quietloop-theme"
+
     verify_copy "$REPO/hypr/hyprland.lua"          "$CONFIG/hypr/hyprland.lua"
     verify_copy "$REPO/hypr/conf"                  "$CONFIG/hypr/conf"
     verify_copy "$REPO/quickshell"                 "$CONFIG/quickshell/quietloop"
     verify_copy "$REPO/systemd/quietloop.service"  "$CONFIG/systemd/user/quietloop.service"
+    verify_copy "$REPO/themes"                     "$CONFIG/quietloop/themes"
+    verify_copy "$REPO/themed"                     "$CONFIG/quietloop/themed"
+    verify_copy "$REPO/bin/quietloop-theme"         "$HOME/.local/bin/quietloop-theme"
 
     # Colour file the island rewrites; seeded once, never overwritten.
     if [[ ! -e "$CONFIG/hypr/quietloop-colors.lua" ]]; then
@@ -200,7 +209,24 @@ main() {
         info "created $CONFIG/hypr/quietloop-colors.lua"
     fi
 
-    mkdir -p "$STATE" "$HOME/Pictures/wallpapers" "$HOME/Pictures/Screenshots"
+    mkdir -p "$STATE" "$CONFIG/quietloop/user-themes" "$CONFIG/quietloop/user-themed" \
+             "$HOME/Pictures/wallpapers" "$HOME/Pictures/Screenshots"
+
+    # Seed the generated theme once; on later reinstalls, preserve current/ and
+    # refresh the active theme in place.
+    if [[ ! -f "$CONFIG/quietloop/current/theme.name" ]]; then
+        seed_name="gruvbox"
+        if [[ -f "$STATE/state.json" ]] && command -v jq >/dev/null 2>&1; then
+            saved_name="$(jq -r '.palette // empty' "$STATE/state.json" 2>/dev/null || true)"
+            [[ -n "$saved_name" ]] && seed_name="$saved_name"
+        fi
+        if ! "$HOME/.local/bin/quietloop-theme" list --ids | grep -Fxq "$seed_name"; then
+            seed_name="anime"
+        fi
+        QUIETLOOP_THEME_NO_RELOAD=1 "$HOME/.local/bin/quietloop-theme" set "$seed_name"
+    else
+        QUIETLOOP_THEME_NO_RELOAD=1 "$HOME/.local/bin/quietloop-theme" refresh
+    fi
 
     systemctl --user daemon-reload || warn "could not reach systemd --user (fine if not in a session yet)"
 

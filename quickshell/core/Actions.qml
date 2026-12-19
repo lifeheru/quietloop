@@ -76,20 +76,15 @@ Singleton {
         onTriggered: root.toast = ""
     }
 
-    // ── Colour scheme ───────────────────────────────────────────────────────
-    // Island colours follow Store.palette by themselves; Hyprland needs its
-    // colour file rewritten and a reload.
+    // ── Global colour scheme ───────────────────────────────────────────────
+    // Picking a scheme in the island runs the quietloop-theme script, which
+    // re-renders every app config, swaps the active theme and refreshes the
+    // running apps (Hyprland, foot, kitty, mako, GTK, …). The island colours
+    // follow live from current/theme/theme.json via Theme.
     function applyPalette(name) {
         Store.palette = name;
         Store.save();
-        hyprColors.setText(Theme.hyprLua());
-    }
-
-    FileView {
-        id: hyprColors
-        path: Store.configHome + "/hypr/quietloop-colors.lua"
-        atomicWrites: true
-        printErrors: false
-        onSaved: Quickshell.execDetached(["hyprctl", "reload"])
+        var script = Store.home + "/.local/bin/quietloop-theme";
+        Quickshell.execDetached([script, "set", name]);
     }
 }

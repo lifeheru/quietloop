@@ -10,7 +10,15 @@ local colors = {
 }
 
 local base = os.getenv("XDG_CONFIG_HOME") or ((os.getenv("HOME") or "") .. "/.config")
-local ok, generated = pcall(dofile, base .. "/hypr/quietloop-colors.lua")
+local theme_colors = base .. "/quietloop/current/theme/hypr-colors.lua"
+local generated
+local ok = false
+local theme_ok, theme_generated = pcall(dofile, theme_colors)
+if theme_ok and type(theme_generated) == "table" then
+    ok, generated = true, theme_generated
+else
+    ok, generated = pcall(dofile, base .. "/hypr/quietloop-colors.lua")
+end
 if ok and type(generated) == "table" then
     for key, value in pairs(generated) do colors[key] = value end
 end

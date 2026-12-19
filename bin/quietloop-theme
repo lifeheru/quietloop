@@ -1,0 +1,1019 @@
+#!/usr/bin/env bash
+# quietloop-theme - global color scheme for quietloop, Hyprland and apps.
+#
+# Modeled after Omarchy's theme system:
+#   themes/<name>/colors.toml  -> canonical palette
+#   themed/*.tpl               -> rendered config templates
+#   current/theme/*            -> active rendered theme (generated)
+#
+# App configs include files from current/theme/, so switching a theme only has
+# to re-render templates, swap the active theme and refresh running apps.
+set -euo pipefail
+
+HOME="${HOME:-$(getent passwd "$(id -u)" | cut -d: -f6)}"
+XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
+XDG_STATE_HOME="${XDG_STATE_HOME:-$HOME/.local/state}"
+
+QUIETLOOP_DIR="$XDG_CONFIG_HOME/quietloop"
+THEMES_DIR="$QUIETLOOP_DIR/themes"
+USER_THEMES_DIR="$QUIETLOOP_DIR/user-themes"
+THEMED_DIR="$QUIETLOOP_DIR/themed"
+USER_THEMED_DIR="$QUIETLOOP_DIR/user-themed"
+CURRENT_DIR="$QUIETLOOP_DIR/current"
+CURRENT_THEME_DIR="$CURRENT_DIR/theme"
+NEXT_THEME_DIR="$CURRENT_DIR/next-theme"
+BACKUP_DIR="$QUIETLOOP_DIR/backups"
+HYPR_DIR="$XDG_CONFIG_HOME/hypr"
+
+NO_RELOAD="${QUIETLOOP_THEME_NO_RELOAD:-0}"
+THEME_NAME=""
+THEME_IS_LIGHT=0
+declare -A COLORS=()
+
+info() { printf '\033[1;34m::\033[0m %s\n' "$*"; }
+warn() { printf '\033[1;33m!!\033[0m %s\n' "$*" >&2; }
+die()  { printf '\033[1;31mxx\033[0m %s\n' "$*" >&2; exit 1; }
+
+normalize_theme() {
+    printf '%s' "$1" | sed -E 's/<[^>]+>//g' | tr '[:upper:]' '[:lower:]' | tr ' ' '-'
+}
+
+display_name() {
+    local id="$1" out="" part
+    local -a parts=()
+    IFS='-' read -ra parts <<< "$id"
+    for part in "${parts[@]}"; do
+        [[ -n "$part" ]] || continue
+        out+="${out:+ }${part^}"
+    done
+    printf '%s' "$out"
+}
+
+all_theme_ids() {
+    local id d
+    local -a preferred=(anime ariadne catppuccin everblush everforest gruvbox)
+    for id in "${preferred[@]}"; do
+        if [[ -d "$THEMES_DIR/$id" || -d "$USER_THEMES_DIR/$id" ]]; then
+            printf '%s\n' "$id"
+        fi
+    done
+    {
+        for d in "$THEMES_DIR"/* "$USER_THEMES_DIR"/*; do
+            [[ -d "$d" ]] || continue
+            id="$(basename "$d")"
+            local is_pref=0 p
+            for p in "${preferred[@]}"; do
+                if [[ "$id" == "$p" ]]; then is_pref=1; break; fi
+            done
+            (( is_pref )) || printf '%s\n' "$id"
+        done
+    } | sort -u
+}
+
+theme_exists() {
+    [[ -n "${1:-}" && ( -d "$THEMES_DIR/$1" || -d "$USER_THEMES_DIR/$1" ) ]]
+}
+
+theme_colors_file() {
+    local name="$1"
+    if [[ -f "$USER_THEMES_DIR/$name/colors.toml" ]]; then
+        printf '%s' "$USER_THEMES_DIR/$name/colors.toml"
+    elif [[ -f "$THEMES_DIR/$name/colors.toml" ]]; then
+        printf '%s' "$THEMES_DIR/$name/colors.toml"
+    fi
+}
+
+is_light_hex() {
+    local hex="$1" r g b
+    [[ "$hex" =~ ^#[0-9A-Fa-f]{6}$ ]] || return 1
+    r=$((16#${hex:1:2}))
+    g=$((16#${hex:3:2}))
+    b=$((16#${hex:5:2}))
+    (( r * 299 + g * 587 + b * 114 > 150000 ))
+}
+
+parse_colors_file() {
+    local file="$1" line key val
+    COLORS=()
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        [[ "$line" =~ ^[[:space:]]*# ]] && continue
+        [[ "$line" =~ ^[[:space:]]*([A-Za-z0-9_]+)[[:space:]]*=[[:space:]]*\"([^\"]*)\" ]] || continue
+        key="${BASH_REMATCH[1]}"
+        val="${BASH_REMATCH[2]}"
+        COLORS["$key"]="$val"
+    done < "$file"
+}
+
+load_theme() {
+    local name="$1" cf i
+    cf="$(theme_colors_file "$name")"
+    [[ -n "$cf" ]] || return 1
+    parse_colors_file "$cf"
+
+    [[ -n "${COLORS[background]:-}" ]] || COLORS[background]="#000000"
+    [[ -n "${COLORS[foreground]:-}" ]] || COLORS[foreground]="#ffffff"
+    [[ -n "${COLORS[accent]:-}" ]] || COLORS[accent]="${COLORS[color4]:-${COLORS[foreground]}}"
+    [[ -n "${COLORS[cursor]:-}" ]] || COLORS[cursor]="${COLORS[accent]}"
+    [[ -n "${COLORS[selection_background]:-}" ]] || COLORS[selection_background]="${COLORS[accent]}"
+    [[ -n "${COLORS[accent_foreground]:-}" ]] || COLORS[accent_foreground]="${COLORS[background]}"
+    [[ -n "${COLORS[selection_foreground]:-}" ]] || COLORS[selection_foreground]="${COLORS[accent_foreground]}"
+
+    for i in {0..15}; do
+        if [[ -z "${COLORS[color$i]:-}" ]]; then
+            if (( i < 8 )); then
+                COLORS["color$i"]="${COLORS[foreground]}"
+            else
+                COLORS["color$i"]="${COLORS[color$((i - 8))]}"
+            fi
+        fi
+    done
+    [[ -n "${COLORS[muted]:-}" ]] || COLORS[muted]="${COLORS[color8]}"
+
+    THEME_IS_LIGHT=0
+    if [[ -f "$USER_THEMES_DIR/$name/light.mode" || -f "$THEMES_DIR/$name/light.mode" ]]; then
+        THEME_IS_LIGHT=1
+    elif is_light_hex "${COLORS[background]}"; then
+        THEME_IS_LIGHT=1
+    fi
+
+    COLORS[id]="$name"
+    COLORS[name]="$(display_name "$name")"
+    if (( THEME_IS_LIGHT )); then
+        COLORS[mode]="light"
+        COLORS[light]="true"
+        COLORS[shadow]="0x44000000"
+    else
+        COLORS[mode]="dark"
+        COLORS[light]="false"
+        COLORS[shadow]="0x66000000"
+    fi
+    COLORS[accent_fg]="${COLORS[accent_foreground]}"
+}
+
+build_sed_script() {
+    local out="$1" key val esc strip
+    : > "$out"
+    for key in "${!COLORS[@]}"; do
+        val="${COLORS[$key]}"
+        esc="$(printf '%s' "$val" | sed -e 's/[\\&|]/\\&/g')"
+        printf 's|{{ %s }}|%s|g\n' "$key" "$esc" >> "$out"
+        if [[ "$val" == \#* ]]; then
+            strip="${val#\#}"
+            esc="$(printf '%s' "$strip" | sed -e 's/[\\&|]/\\&/g')"
+            printf 's|{{ %s_strip }}|%s|g\n' "$key" "$esc" >> "$out"
+            if [[ "$strip" =~ ^[0-9A-Fa-f]{6}$ ]]; then
+                printf 's|{{ %s_rgb }}|%d,%d,%d|g\n' "$key" \
+                    "$((16#${strip:0:2}))" "$((16#${strip:2:2}))" "$((16#${strip:4:2}))" >> "$out"
+            fi
+        fi
+    done
+}
+
+render_templates() {
+    local stage="$1" sed_script tpl fname out
+    [[ -f "$stage/colors.toml" ]] || die "theme has no colors.toml"
+    [[ -d "$THEMED_DIR" ]] || die "missing theme templates: $THEMED_DIR (run ./install.sh)"
+
+    sed_script="$(mktemp)"
+    build_sed_script "$sed_script"
+
+    shopt -s nullglob
+    for tpl in "$USER_THEMED_DIR"/*.tpl "$THEMED_DIR"/*.tpl; do
+        fname="$(basename "$tpl" .tpl)"
+        out="$stage/$fname"
+        # Theme-specific files (and earlier templates) win over built-ins.
+        [[ -f "$out" ]] && continue
+        sed -f "$sed_script" "$tpl" > "$out"
+    done
+    shopt -u nullglob
+    rm -f "$sed_script"
+
+    local f
+    for f in "$stage/theme.json" "$stage/zed.json" "$stage/chromium.json"; do
+        [[ -f "$f" ]] || continue
+        jq empty "$f" >/dev/null 2>&1 || die "generated invalid JSON: $f"
+    done
+    if grep -R -q -E '\{\{ [A-Za-z0-9_]+ \}\}' "$stage" 2>/dev/null; then
+        die "unresolved template variable in $stage"
+    fi
+}
+
+build_catalog() {
+    local out="$1" id light_bool
+    printf '[]\n' > "$out"
+    while IFS= read -r id; do
+        [[ -n "$id" ]] || continue
+        theme_exists "$id" || continue
+        load_theme "$id" || continue
+        if (( THEME_IS_LIGHT )); then light_bool=true; else light_bool=false; fi
+        jq --arg id "$id" \
+           --arg name "${COLORS[name]}" \
+           --arg bg "${COLORS[background]}" \
+           --arg fg "${COLORS[foreground]}" \
+           --arg muted "${COLORS[muted]}" \
+           --arg accent "${COLORS[accent]}" \
+           --arg accentFg "${COLORS[accent_foreground]}" \
+           --argjson light "$light_bool" \
+           --arg c1 "${COLORS[color1]}" --arg c2 "${COLORS[color2]}" \
+           --arg c3 "${COLORS[color3]}" --arg c4 "${COLORS[color4]}" \
+           --arg c5 "${COLORS[color5]}" --arg c6 "${COLORS[color6]}" \
+           '. + [{id:$id, name:$name, bg:$bg, fg:$fg, muted:$muted, accent:$accent, accentFg:$accentFg, light:$light, swatches:[$c1,$c2,$c3,$c4,$c5,$c6]}]' \
+           "$out" > "$out.tmp"
+        mv "$out.tmp" "$out"
+    done < <(all_theme_ids)
+}
+
+backup_once() {
+    local src="$1" rel dst
+    [[ -e "$src" || -L "$src" ]] || return 0
+    rel="${src//\//__}"
+    dst="$BACKUP_DIR/$rel"
+    [[ -e "$dst" ]] && return 0
+    mkdir -p "$BACKUP_DIR"
+    cp -a "$src" "$dst" 2>/dev/null || true
+}
+
+# Replace a config file with stdin, only when changed. Keeps a one-time backup.
+write_config() {
+    local target="$1" dir tmp
+    dir="$(dirname "$target")"
+    mkdir -p "$dir"
+    tmp="$(mktemp "$dir/.quietloop.XXXXXX")"
+    cat > "$tmp"
+    if [[ -f "$target" ]] && cmp -s "$tmp" "$target"; then
+        rm -f "$tmp"
+        return 0
+    fi
+    if [[ -e "$target" || -L "$target" ]]; then
+        backup_once "$target"
+    fi
+    if ! cat "$tmp" > "$target" 2>/dev/null; then
+        mv -f "$tmp" "$target"
+        return 0
+    fi
+    rm -f "$tmp"
+}
+
+# Replace a generated file from a source file, atomically and without backups.
+write_generated() {
+    local target="$1" src="$2" dir tmp
+    dir="$(dirname "$target")"
+    mkdir -p "$dir"
+    if [[ -f "$target" ]] && cmp -s "$src" "$target"; then
+        return 0
+    fi
+    tmp="$(mktemp "$dir/.quietloop.XXXXXX")"
+    cp "$src" "$tmp"
+    chmod 644 "$tmp"
+    mv -f "$tmp" "$target"
+}
+
+wire_foot() {
+    local dir="$XDG_CONFIG_HOME/foot"
+    local file="$dir/foot.ini"
+    local inc="include=$CURRENT_THEME_DIR/foot.ini"
+    mkdir -p "$dir"
+    if [[ ! -f "$file" ]]; then
+        printf '[main]\n%s\n' "$inc" | write_config "$file"
+        return 0
+    fi
+    local tmp
+    tmp="$(mktemp)"
+    awk -v inc="$inc" '
+        BEGIN { in_main=0; inserted=0; skip=0 }
+        {
+            line=$0
+            if (line ~ /^[[:space:]]*\[/) {
+                sec=line; gsub(/^[[:space:]]+|[[:space:]]+$/,"",sec)
+                if (sec ~ /^\[colors(-.*)?\]$/) { skip=1; next }
+                skip=0
+                if (sec == "[main]") {
+                    print line
+                    if (!inserted) { print inc; inserted=1 }
+                    in_main=1
+                    next
+                }
+                in_main=0
+                print line
+                next
+            }
+            if (skip) next
+            if (in_main && line ~ /^[[:space:]]*include=/ && index(line, "quietloop/current/theme/foot.ini")) next
+            print line
+        }
+        END {
+            if (!inserted) {
+                print "[main]"
+                print inc
+            }
+        }
+    ' "$file" > "$tmp"
+
+    if command -v foot >/dev/null 2>&1; then
+        if ! foot -C -c "$tmp" >/dev/null 2>&1; then
+            rm -f "$tmp"
+            warn "foot config check failed; leaving $file unchanged"
+            return 0
+        fi
+    fi
+    if ! cmp -s "$tmp" "$file"; then
+        write_config "$file" < "$tmp"
+    fi
+    rm -f "$tmp"
+}
+
+wire_kitty() {
+    local dir="$XDG_CONFIG_HOME/kitty"
+    local file="$dir/kitty.conf"
+    local line="include $CURRENT_THEME_DIR/kitty.conf"
+    mkdir -p "$dir"
+    if [[ ! -f "$file" ]]; then
+        printf '# quietloop global theme\n%s\n' "$line" | write_config "$file"
+        return 0
+    fi
+    if grep -Fqx "$line" "$file"; then
+        return 0
+    fi
+    local tmp
+    tmp="$(mktemp)"
+    {
+        printf '%s\n\n' "$line"
+        awk -v pat='quietloop/current/theme/kitty\.conf' '
+            $0 ~ "^[[:space:]]*include[[:space:]]+.*" pat "[[:space:]]*$" { next }
+            { print }
+        ' "$file"
+    } > "$tmp"
+    write_config "$file" < "$tmp"
+    rm -f "$tmp"
+}
+
+wire_alacritty() {
+    local dir="$XDG_CONFIG_HOME/alacritty"
+    local file="$dir/alacritty.toml"
+    local imp="$CURRENT_THEME_DIR/alacritty.toml"
+    mkdir -p "$dir"
+    if [[ ! -f "$file" ]]; then
+        printf '# quietloop global theme\ngeneral.import = ["%s"]\n' "$imp" | write_config "$file"
+        return 0
+    fi
+    if grep -Fq "$imp" "$file"; then
+        return 0
+    fi
+    local tmp
+    tmp="$(mktemp)"
+    if grep -Eq '^[[:space:]]*general\.import[[:space:]]*=' "$file"; then
+        if IMP="$imp" perl -0777 -pe '
+            BEGIN { $imp = $ENV{IMP}; $done = 0 }
+            if (!$done && /^([^\n]*general\.import[^\n]*\[)([^\]]*)(\])/m) {
+                my ($a, $b, $c) = ($1, $2, $3);
+                my $add = ($b =~ /\S/) ? ", \"$imp\"" : "\"$imp\"";
+                my $old = "$a$b$c";
+                my $new = "$a$b$add$c";
+                s/\Q$old\E/$new/;
+                $done = 1;
+            }
+            END { exit($done ? 0 : 4) }
+        ' "$file" > "$tmp"; then
+            write_config "$file" < "$tmp"
+        else
+            warn "could not add quietloop import to existing general.import in $file"
+        fi
+    else
+        {
+            printf 'general.import = ["%s"]\n\n' "$imp"
+            cat "$file"
+        } > "$tmp"
+        write_config "$file" < "$tmp"
+    fi
+    rm -f "$tmp"
+}
+
+wire_mako() {
+    local dir="$XDG_CONFIG_HOME/mako"
+    local file="$dir/config"
+    local line="include=$CURRENT_THEME_DIR/mako.ini"
+    mkdir -p "$dir"
+    if [[ ! -f "$file" ]]; then
+        printf '%s\n' "$line" | write_config "$file"
+        return 0
+    fi
+    if grep -Fqx "$line" "$file"; then
+        return 0
+    fi
+    local tmp
+    tmp="$(mktemp)"
+    {
+        printf '%s\n' "$line"
+        awk '
+            /^[[:space:]]*include=.*quietloop\/current\/theme\/mako\.ini[[:space:]]*$/ { next }
+            { print }
+        ' "$file"
+    } > "$tmp"
+    write_config "$file" < "$tmp"
+    rm -f "$tmp"
+}
+
+wire_fuzzel() {
+    local dir="$XDG_CONFIG_HOME/fuzzel"
+    local file="$dir/fuzzel.ini"
+    local inc="include=$CURRENT_THEME_DIR/fuzzel.ini"
+    mkdir -p "$dir"
+    if [[ ! -f "$file" ]]; then
+        printf '[main]\n%s\n' "$inc" | write_config "$file"
+        return 0
+    fi
+    if grep -Fqx "$inc" "$file"; then
+        return 0
+    fi
+    local tmp
+    tmp="$(mktemp)"
+    awk -v inc="$inc" '
+        BEGIN { inserted=0; in_main=0 }
+        /^[[:space:]]*\[/ {
+            sec=$0; gsub(/^[[:space:]]+|[[:space:]]+$/,"",sec)
+            if (sec == "[main]") {
+                print
+                if (!inserted) { print inc; inserted=1 }
+                in_main=1
+                next
+            }
+            in_main=0
+            print
+            next
+        }
+        in_main && $0 ~ /^[[:space:]]*include=.*quietloop\/current\/theme\/fuzzel\.ini[[:space:]]*$/ { next }
+        { print }
+        END {
+            if (!inserted) {
+                print ""
+                print "[main]"
+                print inc
+            }
+        }
+    ' "$file" > "$tmp"
+    if command -v fuzzel >/dev/null 2>&1; then
+        if ! fuzzel --config "$tmp" --check-config >/dev/null 2>&1; then
+            rm -f "$tmp"
+            warn "fuzzel config check failed; leaving $file unchanged"
+            return 0
+        fi
+    fi
+    write_config "$file" < "$tmp"
+    rm -f "$tmp"
+}
+
+wire_gtk() {
+    local dirs=("$XDG_CONFIG_HOME/gtk-3.0" "$XDG_CONFIG_HOME/gtk-4.0") dir css imp dark_val tmp file
+    for dir in "${dirs[@]}"; do
+        mkdir -p "$dir"
+        css="$dir/gtk.css"
+        imp="@import url(\"file://$CURRENT_THEME_DIR/gtk.css\");"
+        if [[ ! -f "$css" ]]; then
+            printf '%s\n' "$imp" | write_config "$css"
+        elif ! grep -Fq "$CURRENT_THEME_DIR/gtk.css" "$css"; then
+            tmp="$(mktemp)"
+            { printf '%s\n' "$imp"; cat "$css"; } > "$tmp"
+            write_config "$css" < "$tmp"
+            rm -f "$tmp"
+        fi
+
+        dark_val=1
+        if (( THEME_IS_LIGHT )); then dark_val=0; fi
+        file="$dir/settings.ini"
+        if [[ ! -f "$file" ]]; then
+            printf '[Settings]\ngtk-application-prefer-dark-theme=%s\n' "$dark_val" | write_config "$file"
+        else
+            tmp="$(mktemp)"
+            awk -v key='gtk-application-prefer-dark-theme' -v val="$dark_val" '
+                BEGIN { in_sec=0; done=0; has_sec=0 }
+                /^[[:space:]]*\[/ {
+                    if (in_sec && !done) { print key "=" val; done=1 }
+                    s=$0; gsub(/^[[:space:]]+|[[:space:]]+$/,"",s)
+                    if (s == "[Settings]") { in_sec=1; has_sec=1 } else { in_sec=0 }
+                    print
+                    next
+                }
+                in_sec && $0 ~ "^[[:space:]]*" key "[[:space:]]*=" { next }
+                { print }
+                END {
+                    if (in_sec && !done) { print key "=" val; done=1 }
+                    if (!has_sec) { print "[Settings]"; print key "=" val }
+                }
+            ' "$file" > "$tmp"
+            write_config "$file" < "$tmp"
+            rm -f "$tmp"
+        fi
+    done
+}
+
+# Update the top-level "theme" key in a JSONC file (Zed settings) without
+# touching comments or the rest of the file.
+jsonc_set_theme_string() {
+    local file="$1" value="$2" tmp
+    mkdir -p "$(dirname "$file")"
+    if [[ ! -f "$file" ]]; then
+        printf '{\n  "theme": "%s"\n}\n' "$value" | write_config "$file"
+        return 0
+    fi
+    tmp="$(mktemp)"
+    if ! perl - "$file" "$value" > "$tmp" <<'PERL'
+use strict;
+use warnings;
+
+my ($file, $val) = @ARGV;
+open my $fh, '<', $file or die "open: $!";
+local $/;
+my $s = <$fh>;
+close $fh;
+my $len = length($s);
+
+sub skipws {
+    my ($s, $i, $len) = @_;
+    while ($i < $len) {
+        my $c = substr($s, $i, 1);
+        my $two = substr($s, $i, 2);
+        if ($c =~ /\s/) { $i++; next; }
+        if ($two eq '//') {
+            my $nl = index($s, "\n", $i);
+            $i = $nl < 0 ? $len : $nl + 1;
+            next;
+        }
+        if ($two eq '/*') {
+            my $e = index($s, '*/', $i + 2);
+            $i = $e < 0 ? $len : $e + 2;
+            next;
+        }
+        last;
+    }
+    return $i;
+}
+
+sub scan_str {
+    my ($s, $i, $len) = @_;
+    $i++;
+    while ($i < $len) {
+        my $c = substr($s, $i, 1);
+        if ($c eq '\\') { $i += 2; next; }
+        if ($c eq '"') { return $i + 1; }
+        $i++;
+    }
+    return $len;
+}
+
+sub scan_val {
+    my ($s, $i, $len) = @_;
+    $i = skipws($s, $i, $len);
+    return $i if $i >= $len;
+    my $c = substr($s, $i, 1);
+    return scan_str($s, $i, $len) if $c eq '"';
+    if ($c eq '{' || $c eq '[') {
+        my $depth = 0;
+        while ($i < $len) {
+            $c = substr($s, $i, 1);
+            if ($c eq '"') { $i = scan_str($s, $i, $len); next; }
+            if (substr($s, $i, 2) eq '//' || substr($s, $i, 2) eq '/*') {
+                $i = skipws($s, $i, $len);
+                next;
+            }
+            if ($c eq '{' || $c eq '[') { $depth++; }
+            elsif ($c eq '}' || $c eq ']') {
+                $depth--;
+                $i++;
+                return $i if $depth == 0;
+                next;
+            }
+            $i++;
+        }
+        return $len;
+    }
+    while ($i < $len) {
+        $c = substr($s, $i, 1);
+        last if $c =~ /[\s,\}\]]/;
+        $i++;
+    }
+    return $i;
+}
+
+my $i = skipws($s, 0, $len);
+if (substr($s, $i, 1) ne '{') { die "not a JSON object\n"; }
+$i++;
+my $close = $len;
+my ($found_start, $found_end) = (-1, -1);
+while ($i < $len) {
+    $i = skipws($s, $i, $len);
+    my $c = substr($s, $i, 1);
+    if ($c eq '}') { $close = $i; last; }
+    if ($c eq ',') { $i++; next; }
+    if ($c ne '"') { last; }
+    my $kend = scan_str($s, $i, $len);
+    my $rawkey = substr($s, $i, $kend - $i);
+    $i = skipws($s, $kend, $len);
+    if (substr($s, $i, 1) ne ':') { last; }
+    $i = skipws($s, $i + 1, $len);
+    my $vs = $i;
+    my $ve = scan_val($s, $i, $len);
+    if ($rawkey eq '"theme"') {
+        $found_start = $vs;
+        $found_end = $ve;
+        last;
+    }
+    $i = skipws($s, $ve, $len);
+}
+
+my $qval = '"' . $val . '"';
+if ($found_start >= 0) {
+    substr($s, $found_start, $found_end - $found_start) = $qval;
+} else {
+    if ($close >= $len) { die "no closing brace\n"; }
+    my $before = substr($s, 0, $close);
+    my $trim = $before;
+    $trim =~ s/\s+$//;
+    my $last = substr($trim, -1, 1);
+    my $prefix = ($last eq '{' || $last eq ',') ? "\n  " : ",\n  ";
+    substr($s, $close, 0) = $prefix . '"theme": ' . $qval . "\n";
+}
+print $s;
+PERL
+    then
+        rm -f "$tmp"
+        warn "could not update theme key in $file"
+        return 0
+    fi
+    if ! cmp -s "$tmp" "$file"; then
+        write_config "$file" < "$tmp"
+    fi
+    rm -f "$tmp"
+}
+
+wire_zed() {
+    jsonc_set_theme_string "$XDG_CONFIG_HOME/zed/settings.json" "Quietloop"
+}
+
+wire_opencode() {
+    local dir="$XDG_CONFIG_HOME/opencode"
+    local oj="$dir/opencode.json"
+    local cj="$dir/cli.json"
+    local tmp
+    mkdir -p "$dir"
+    if [[ -f "$oj" ]]; then
+        if jq empty "$oj" >/dev/null 2>&1; then
+            tmp="$(mktemp)"
+            jq '.theme = "system"' "$oj" > "$tmp"
+            write_config "$oj" < "$tmp"
+            rm -f "$tmp"
+        else
+            warn "not valid JSON, skipping theme key: $oj"
+        fi
+    else
+        printf '{\n  "$schema": "https://opencode.ai/config.json",\n  "theme": "system"\n}\n' | write_config "$oj"
+    fi
+    if [[ -f "$cj" ]]; then
+        if jq empty "$cj" >/dev/null 2>&1; then
+            tmp="$(mktemp)"
+            jq '.theme = {"name":"system","mode":"system"}' "$cj" > "$tmp"
+            write_config "$cj" < "$tmp"
+            rm -f "$tmp"
+        else
+            warn "not valid JSON, skipping theme config: $cj"
+        fi
+    else
+        printf '{\n  "theme": {\n    "name": "system",\n    "mode": "system"\n  }\n}\n' | write_config "$cj"
+    fi
+}
+
+wire_editors() {
+    if command -v nvim >/dev/null 2>&1 || [[ -d "$XDG_CONFIG_HOME/nvim" ]]; then
+        mkdir -p "$XDG_CONFIG_HOME/nvim/colors"
+        if [[ ! -f "$XDG_CONFIG_HOME/nvim/init.lua" ]]; then
+            printf '%s\n' '-- quietloop: use the global theme colorscheme' 'vim.cmd.colorscheme("quietloop")' \
+                | write_config "$XDG_CONFIG_HOME/nvim/init.lua"
+        fi
+    fi
+    if command -v vim >/dev/null 2>&1 || [[ -d "$HOME/.vim" ]]; then
+        mkdir -p "$HOME/.vim/colors"
+        if [[ ! -f "$HOME/.vimrc" ]]; then
+            printf '%s\n' '" quietloop: use the global theme colorscheme' 'colorscheme quietloop' \
+                | write_config "$HOME/.vimrc"
+        fi
+    fi
+}
+
+wire_btop() {
+    local dir="$XDG_CONFIG_HOME/btop"
+    local conf="$dir/btop.conf"
+    if ! command -v btop >/dev/null 2>&1 && [[ ! -d "$dir" ]]; then
+        return 0
+    fi
+    mkdir -p "$dir/themes"
+    if [[ ! -f "$conf" ]]; then
+        printf 'color_theme = "quietloop"\n' | write_config "$conf"
+        return 0
+    fi
+    if grep -Eq '^[[:space:]]*color_theme[[:space:]]*=[[:space:]]*"quietloop"' "$conf"; then
+        return 0
+    fi
+    local tmp
+    tmp="$(mktemp)"
+    awk '
+        BEGIN { done=0 }
+        /^[[:space:]]*color_theme[[:space:]]*=/ {
+            if (!done) { print "color_theme = \"quietloop\""; done=1 }
+            next
+        }
+        { print }
+        END { if (!done) print "color_theme = \"quietloop\"" }
+    ' "$conf" > "$tmp"
+    write_config "$conf" < "$tmp"
+    rm -f "$tmp"
+}
+
+wire_apps() {
+    wire_foot
+    wire_kitty
+    wire_alacritty
+    wire_mako
+    wire_fuzzel
+    wire_gtk
+    wire_zed
+    wire_opencode
+    wire_editors
+    wire_btop
+}
+
+sync_generated() {
+    local theme_dir="$CURRENT_THEME_DIR"
+    [[ -d "$theme_dir" ]] || return 1
+
+    if [[ -f "$theme_dir/hypr-colors.lua" ]]; then
+        write_generated "$HYPR_DIR/quietloop-colors.lua" "$theme_dir/hypr-colors.lua"
+    fi
+    if [[ -f "$theme_dir/zed.json" ]]; then
+        write_generated "$XDG_CONFIG_HOME/zed/themes/quietloop.json" "$theme_dir/zed.json"
+    fi
+    if [[ -f "$theme_dir/nvim.lua" && -d "$XDG_CONFIG_HOME/nvim/colors" ]]; then
+        write_generated "$XDG_CONFIG_HOME/nvim/colors/quietloop.lua" "$theme_dir/nvim.lua"
+    fi
+    if [[ -f "$theme_dir/vim.vim" && -d "$HOME/.vim/colors" ]]; then
+        write_generated "$HOME/.vim/colors/quietloop.vim" "$theme_dir/vim.vim"
+    fi
+    if [[ -f "$theme_dir/btop.theme" && -d "$XDG_CONFIG_HOME/btop/themes" ]]; then
+        write_generated "$XDG_CONFIG_HOME/btop/themes/quietloop.theme" "$theme_dir/btop.theme"
+    fi
+}
+
+refresh_foot() {
+    local theme="$CURRENT_THEME_DIR/foot.ini" osc foot_pid child tty
+    [[ -f "$theme" ]] || return 0
+    pgrep -x foot >/dev/null 2>&1 || return 0
+    osc="$(awk -F= '
+        function color(v) { return "#" v }
+        /^foreground=/ { printf "\033]10;%s\007", color($2) }
+        /^background=/ { printf "\033]11;%s\007", color($2) }
+        /^cursor=/ { split($2, parts, " "); printf "\033]12;%s\007", color(parts[2]) }
+        /^selection-background=/ { printf "\033]17;%s\007", color($2) }
+        /^selection-foreground=/ { printf "\033]19;%s\007", color($2) }
+        /^regular[0-7]=/ { split($1, parts, "regular"); printf "\033]4;%d;%s\007", parts[2], color($2) }
+        /^bright[0-7]=/ { split($1, parts, "bright"); printf "\033]4;%d;%s\007", parts[2] + 8, color($2) }
+    ' "$theme")"
+    for foot_pid in $(pgrep -x foot); do
+        for child in $(pgrep -P "$foot_pid" 2>/dev/null || true); do
+            tty="$(readlink "/proc/$child/fd/1" 2>/dev/null || true)"
+            if [[ "$tty" == /dev/pts/* ]]; then
+                printf '%b' "$osc" > "$tty" 2>/dev/null || true
+            fi
+        done
+    done
+}
+
+sync_gtk_settings() {
+    [[ "$NO_RELOAD" == 1 ]] && return 0
+    command -v gsettings >/dev/null 2>&1 || return 0
+    gsettings list-schemas 2>/dev/null | grep -qx 'org.gnome.desktop.interface' || return 0
+    if [[ -f "$CURRENT_THEME_DIR/light.mode" ]]; then
+        gsettings set org.gnome.desktop.interface color-scheme 'prefer-light' 2>/dev/null || true
+        gsettings set org.gnome.desktop.interface gtk-theme 'Adwaita' 2>/dev/null || true
+    else
+        gsettings set org.gnome.desktop.interface color-scheme 'prefer-dark' 2>/dev/null || true
+        gsettings set org.gnome.desktop.interface gtk-theme 'Adwaita-dark' 2>/dev/null || true
+    fi
+}
+
+refresh_browsers() {
+    [[ "$NO_RELOAD" == 1 ]] && return 0
+    if pgrep -x chromium >/dev/null 2>&1 && command -v chromium >/dev/null 2>&1; then
+        timeout 5 chromium --refresh-platform-policy --no-startup-window >/dev/null 2>&1 || true
+    fi
+    if pgrep -x brave >/dev/null 2>&1 && command -v brave >/dev/null 2>&1; then
+        timeout 5 brave --refresh-platform-policy --no-startup-window >/dev/null 2>&1 || true
+    fi
+    if pgrep -f 'com\.brave\.Browser' >/dev/null 2>&1 && command -v flatpak >/dev/null 2>&1; then
+        timeout 5 flatpak run com.brave.Browser --refresh-platform-policy --no-startup-window >/dev/null 2>&1 || true
+    fi
+}
+
+sync_browser_policy() {
+    [[ "$NO_RELOAD" == 1 ]] && return 0
+    local policy="$CURRENT_THEME_DIR/chromium.json"
+    [[ -f "$policy" ]] || return 0
+    local dir updated=0
+    local -a dirs=(/etc/chromium/policies/managed /etc/brave/policies/managed /etc/opt/chrome/policies/managed /etc/opt/edge/policies/managed)
+    for dir in "${dirs[@]}"; do
+        [[ -d "$dir" ]] || continue
+        if [[ -w "$dir" ]]; then
+            local tmp
+            tmp="$(mktemp)"
+            cp "$policy" "$tmp"
+            chmod 644 "$tmp"
+            mv -f "$tmp" "$dir/color.json"
+            updated=1
+        elif command -v sudo >/dev/null 2>&1 && sudo -n true >/dev/null 2>&1; then
+            if sudo -n install -m 644 "$policy" "$dir/color.json" 2>/dev/null; then
+                updated=1
+            fi
+        fi
+    done
+    if (( updated )); then
+        refresh_browsers
+    else
+        local have_browser=0
+        if command -v chromium >/dev/null 2>&1 || command -v brave >/dev/null 2>&1 \
+            || command -v flatpak >/dev/null 2>&1; then
+            have_browser=1
+        fi
+        if (( have_browser )); then
+            warn "Chromium/Brave colour policy not installed; run: quietloop-theme sync-browser (asks for sudo once)"
+        fi
+    fi
+}
+
+reload_apps() {
+    [[ "$NO_RELOAD" == 1 ]] && return 0
+    if [[ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]] && command -v hyprctl >/dev/null 2>&1; then
+        hyprctl reload >/dev/null 2>&1 || true
+    fi
+    refresh_foot
+    if command -v pgrep >/dev/null 2>&1; then
+        if pgrep -x kitty >/dev/null 2>&1; then pkill -USR1 -x kitty 2>/dev/null || true; fi
+        if pgrep -x alacritty >/dev/null 2>&1; then touch "$XDG_CONFIG_HOME/alacritty/alacritty.toml" 2>/dev/null || true; fi
+        if pgrep -x btop >/dev/null 2>&1; then pkill -USR2 -x btop 2>/dev/null || true; fi
+        if pgrep -x mako >/dev/null 2>&1 && command -v makoctl >/dev/null 2>&1; then makoctl reload >/dev/null 2>&1 || true; fi
+        # Never signal OpenCode/OpenCode CLI here: it can terminate the active
+        # client/session. Config files are updated; reload only through its own
+        # explicit UI/CLI action.
+    fi
+    sync_gtk_settings
+    sync_browser_policy
+}
+
+apply_theme() {
+    local raw="${1:-}"
+    [[ -n "$raw" ]] || die "usage: quietloop-theme set <theme>"
+    THEME_NAME="$(normalize_theme "$raw")"
+    theme_exists "$THEME_NAME" || die "Theme '$THEME_NAME' does not exist (try: quietloop-theme list)"
+
+    load_theme "$THEME_NAME" || die "could not read colors.toml for '$THEME_NAME'"
+
+    mkdir -p "$CURRENT_DIR"
+    rm -rf "$NEXT_THEME_DIR"
+    mkdir -p "$NEXT_THEME_DIR"
+
+    if [[ -d "$THEMES_DIR/$THEME_NAME" ]]; then
+        cp -a "$THEMES_DIR/$THEME_NAME/." "$NEXT_THEME_DIR/"
+    fi
+    if [[ -d "$USER_THEMES_DIR/$THEME_NAME" ]]; then
+        cp -a "$USER_THEMES_DIR/$THEME_NAME/." "$NEXT_THEME_DIR/"
+    fi
+    if (( THEME_IS_LIGHT )); then
+        : > "$NEXT_THEME_DIR/light.mode"
+    fi
+
+    render_templates "$NEXT_THEME_DIR"
+
+    local catalog_stage="$CURRENT_DIR/next-themes.json"
+    build_catalog "$catalog_stage"
+
+    # Swap the rendered theme in and keep the previous copy until it succeeds.
+    rm -rf "$CURRENT_DIR/prev-theme"
+    if [[ -d "$CURRENT_THEME_DIR" ]]; then
+        mv "$CURRENT_THEME_DIR" "$CURRENT_DIR/prev-theme"
+    fi
+    mv "$NEXT_THEME_DIR" "$CURRENT_THEME_DIR"
+    rm -rf "$CURRENT_DIR/prev-theme"
+    printf '%s\n' "$THEME_NAME" > "$CURRENT_DIR/theme.name.tmp"
+    mv -f "$CURRENT_DIR/theme.name.tmp" "$CURRENT_DIR/theme.name"
+    mv -f "$catalog_stage" "$CURRENT_DIR/themes.json"
+
+    # Stable top-level copy for the island (the theme directory itself is
+    # replaced atomically on every switch).
+    if [[ -f "$CURRENT_THEME_DIR/theme.json" ]]; then
+        write_generated "$CURRENT_DIR/theme.json" "$CURRENT_THEME_DIR/theme.json"
+    fi
+
+    wire_apps
+    sync_generated
+    reload_apps
+    info "theme: $(display_name "$THEME_NAME")"
+}
+
+cmd_list() {
+    if [[ "${1:-}" == "--ids" ]]; then
+        all_theme_ids
+    else
+        local id
+        while IFS= read -r id; do
+            [[ -n "$id" ]] && display_name "$id"
+            printf '\n'
+        done < <(all_theme_ids) | sed '/^$/d'
+    fi
+}
+
+cmd_current() {
+    local file="$CURRENT_DIR/theme.name" id
+    if [[ -f "$file" ]]; then
+        display_name "$(cat "$file")"
+        printf '\n'
+    else
+        printf 'Unknown\n'
+    fi
+}
+
+cmd_refresh() {
+    local file="$CURRENT_DIR/theme.name"
+    if [[ -f "$file" ]]; then
+        apply_theme "$(cat "$file")"
+    elif [[ -f "$CURRENT_THEME_DIR/theme.json" ]]; then
+        apply_theme "$(jq -r '.id // empty' "$CURRENT_THEME_DIR/theme.json")"
+    else
+        die "no active theme yet (run: quietloop-theme set anime)"
+    fi
+}
+
+cmd_wire() {
+    wire_apps
+    sync_generated
+    run_post_wire_gsettings
+}
+
+run_post_wire_gsettings() {
+    # Keep current active state if there is one; wiring is usually followed by set.
+    [[ -d "$CURRENT_THEME_DIR" ]] || return 0
+}
+
+# One-time sudo command to create Chromium/Brave policy directories and write
+# the current color.json. Uses sudo interactively when the dirs are not writable.
+cmd_sync_browser() {
+    local policy="$CURRENT_THEME_DIR/chromium.json"
+    [[ -f "$policy" ]] || die "no active theme yet (run: quietloop-theme set anime)"
+    local dir
+    local -a dirs=()
+    if command -v chromium >/dev/null 2>&1 || flatpak info com.brave.Browser >/dev/null 2>&1; then
+        dirs+=(/etc/chromium/policies/managed /etc/brave/policies/managed)
+    else
+        dirs+=(/etc/chromium/policies/managed /etc/brave/policies/managed)
+    fi
+    for dir in "${dirs[@]}"; do
+        if install -d -m 755 "$dir" 2>/dev/null && install -m 644 "$policy" "$dir/color.json" 2>/dev/null; then
+            info "wrote $dir/color.json"
+        elif command -v sudo >/dev/null 2>&1; then
+            sudo install -d -m 755 "$dir" && sudo install -m 644 "$policy" "$dir/color.json"
+            info "wrote $dir/color.json"
+        else
+            die "could not write $dir/color.json (need sudo)"
+        fi
+    done
+    refresh_browsers
+}
+
+usage() {
+    cat <<'EOF'
+Usage: quietloop-theme <command> [theme]
+
+Commands:
+  list [--ids]       List available themes
+  current            Print the active theme
+  set <theme>        Apply a theme everywhere and refresh running apps
+  refresh            Re-render templates for the active theme
+  wire               Wire app configs to include the active theme files
+  sync-browser       Install Chromium/Brave color policy (may ask for sudo)
+
+Themes live in ~/.config/quietloop/themes (and user-themes); templates live in
+~/.config/quietloop/themed (override with user-themed). The active rendered
+theme is ~/.config/quietloop/current/theme.
+EOF
+}
+
+main() {
+    local cmd="${1:-}"
+    case "$cmd" in
+        list) cmd_list "${2:-}" ;;
+        current) cmd_current ;;
+        set) shift; apply_theme "${1:-}" ;;
+        refresh) cmd_refresh ;;
+        wire) cmd_wire ;;
+        sync-browser) cmd_sync_browser ;;
+        -h|--help|help|"") usage ;;
+        *) die "unknown command: $cmd (try: quietloop-theme --help)" ;;
+    esac
+}
+
+main "$@"
