@@ -32,12 +32,21 @@ Variants {
         implicitWidth: 1000
         implicitHeight: 480
         color: "transparent"
-        exclusionMode: ExclusionMode.Ignore
         mask: Region { item: card }
+
+        // Reserve a bar-sized strip at the top so tiled windows sit below the
+        // island instead of underneath it. Expanded pages stay on top as an
+        // overlay without changing the reserved height.
+        exclusionMode: ExclusionMode.Normal
+        exclusiveZone: Theme.gap + Theme.collapsedH + Theme.gap
 
         WlrLayershell.namespace: "quietloop-island"
         WlrLayershell.layer: win.open ? WlrLayer.Overlay : WlrLayer.Top
-        WlrLayershell.keyboardFocus: win.open ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
+        // Keep layer-shell keyboard focus off. Hyprland cancels an active seat
+        // grab when a layer changes to Exclusive keyboard focus, which would
+        // immediately clear the focus grab below and close the island. The grab
+        // itself focuses the island's surface.
+        WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
 
         // Click anywhere outside the island to close it.
         HyprlandFocusGrab {

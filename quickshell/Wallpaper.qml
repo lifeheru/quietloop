@@ -19,9 +19,15 @@ Variants {
         WlrLayershell.layer: WlrLayer.Background
         WlrLayershell.namespace: "quietloop-wallpaper"
 
-        readonly property string source: State.wallpaper !== "" ? "file://" + State.wallpaper : ""
+        readonly property string source: Store.wallpaper !== "" ? "file://" + Store.wallpaper : ""
 
         onSourceChanged: {
+            if (source === "") {
+                back.source = "";
+                front.source = "";
+                front.opacity = 0;
+                return;
+            }
             back.source = front.source;
             front.opacity = 0;
             front.source = source;

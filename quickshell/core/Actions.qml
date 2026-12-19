@@ -43,7 +43,7 @@ Singleton {
         else cmd.push("-m", "output", "-m", "active");
 
         if (clipboardOnly) cmd.push("--clipboard-only");
-        else cmd.push("-o", State.screenshotDir);
+        else cmd.push("-o", Store.screenshotDir);
 
         captureCommand = cmd;
         captureTimer.start();       // give the island time to get out of the picture
@@ -77,17 +77,17 @@ Singleton {
     }
 
     // ── Colour scheme ───────────────────────────────────────────────────────
-    // Island colours follow State.palette by themselves; Hyprland needs its
+    // Island colours follow Store.palette by themselves; Hyprland needs its
     // colour file rewritten and a reload.
     function applyPalette(name) {
-        State.palette = name;
-        State.save();
+        Store.palette = name;
+        Store.save();
         hyprColors.setText(Theme.hyprLua());
     }
 
     FileView {
         id: hyprColors
-        path: State.configHome + "/hypr/quietloop-colors.lua"
+        path: Store.configHome + "/hypr/quietloop-colors.lua"
         atomicWrites: true
         printErrors: false
         onSaved: Quickshell.execDetached(["hyprctl", "reload"])

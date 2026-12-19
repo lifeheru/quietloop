@@ -28,7 +28,9 @@ Singleton {
     })
 
     function open(name) {
-        const monitor = Hyprland.focusedMonitor;
+        const focused = Hyprland.focusedMonitor
+            || Hyprland.monitors.values.find(m => m.focused);
+        const monitor = focused || Quickshell.screens[0];
         screenName = monitor ? monitor.name : "";
         if (name !== page) query = "";
         page = name;

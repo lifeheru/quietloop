@@ -4,10 +4,10 @@
 #   git clone git@github.com:lifeheru/quietloop.git
 #   cd quietloop && ./install.sh
 #
-# It installs the packages, links the configs into ~/.config (anything that was
-# there is moved to a backup folder first) and registers the shell service.
+# It installs the packages, copies the configs into ~/.config (anything that was
+# there before is moved to a backup folder first) and registers the shell service.
 # Flags:  --check          only print versions and what is missing
-#         --no-packages    skip pacman, only link the configs
+#         --no-packages    skip pacman, only copy the configs
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -60,21 +60,100 @@ check() {
     return "$ok"
 }
 
-# link SOURCE TARGET: replace TARGET with a symlink to SOURCE, keeping a backup.
-link() {
+backup_path() {
+    local dst="$1"
+    mkdir -p "$BACKUP"
+    local base target n=1
+    base="$(basename "$dst")"
+    target="$BACKUP/$base"
+    while [[ -e "$target" || -L "$target" ]]; do
+        target="$BACKUP/$base.$n"
+        n=$((n + 1))
+    done
+    mv "$dst" "$target"
+    warn "moved old $dst to $target"
+}
+
+# copy_path SOURCE TARGET: replace TARGET with a real copy of SOURCE.
+# Existing copies are left alone when identical; changed ones are backed up.
+copy_path() {
     local src="$1" dst="$2"
-    if [[ -L "$dst" && "$(readlink "$dst")" == "$src" ]]; then
-        info "already linked: $dst"
-        return
-    fi
     mkdir -p "$(dirname "$dst")"
-    if [[ -e "$dst" || -L "$dst" ]]; then
-        mkdir -p "$BACKUP"
-        mv "$dst" "$BACKUP/$(basename "$dst")"
-        warn "moved old $dst to $BACKUP/"
+
+    if [[ -L "$dst" ]]; then
+        rm "$dst"
+        info "removed old symlink: $dst"
+    elif [[ -e "$dst" ]]; then
+        if [[ -f "$src" && -f "$dst" ]] && cmp -s "$src" "$dst"; then
+            info "up to date: $dst"
+            return
+        fi
+        if [[ -d "$src" && -d "$dst" ]] && diff -qr "$src" "$dst" >/dev/null 2>&1; then
+            info "up to date: $dst"
+            return
+        fi
+        backup_path "$dst"
     fi
-    ln -s "$src" "$dst"
-    info "linked $dst"
+
+    cp -a "$src" "$dst"
+    info "copied $dst"
+}
+
+# verify_copy SOURCE TARGET: make sure TARGET is a real copy of SOURCE.
+verify_copy() {
+    local src="$1" dst="$2"
+    [[ -L "$dst" ]] && die "install is still a symlink: $dst"
+    if [[ -d "$src" ]]; then
+        [[ -d "$dst" ]] || die "missing copied directory: $dst"
+        diff -qr "$src" "$dst" >/dev/null 2>&1 || die "copied directory differs from source: $dst"
+    else
+        [[ -f "$dst" ]] || die "missing copied file: $dst"
+        cmp -s "$src" "$dst" || die "copied file differs from source: $dst"
+    fi
+    info "verified copy: $dst"
+}
+
+# Check the copied files in a running Hyprland session, if there is one.
+live_check() {
+    if [[ -z "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]] \
+        || ! command -v hyprctl >/dev/null 2>&1 \
+        || ! hyprctl version >/dev/null 2>&1; then
+        info "no running Hyprland session; skipping live check"
+        return 0
+    fi
+
+    info "reloading Hyprland..."
+    hyprctl reload >/dev/null
+
+    local errors
+    errors="$(hyprctl configerrors 2>/dev/null || true)"
+    if [[ -n "$errors" ]]; then
+        warn "Hyprland reported config errors:"
+        printf '%s\n' "$errors" >&2
+        return 1
+    fi
+    info "Hyprland config: no errors"
+
+    if ! systemctl --user restart quietloop.service; then
+        warn "could not restart quietloop.service"
+        return 1
+    fi
+
+    local i
+    for i in {1..24}; do
+        sleep 0.25
+        if systemctl --user is-active --quiet quietloop.service \
+            && hyprctl layers 2>/dev/null | grep -q 'namespace: quietloop-island' \
+            && hyprctl layers 2>/dev/null | grep -q 'namespace: quietloop-wallpaper'; then
+            info "quietloop is running and its layers are present"
+            return 0
+        fi
+    done
+
+    warn "quietloop did not come up cleanly"
+    systemctl --user status quietloop.service --no-pager -l >&2 || true
+    journalctl --user -u quietloop.service -n 20 --no-pager >&2 || true
+    return 1
 }
 
 install_packages() {
@@ -105,10 +184,15 @@ main() {
 
     check || die "fix the above and run ./install.sh again"
 
-    link "$REPO/hypr/hyprland.lua"            "$CONFIG/hypr/hyprland.lua"
-    link "$REPO/hypr/conf"                    "$CONFIG/hypr/conf"
-    link "$REPO/quickshell"                   "$CONFIG/quickshell/quietloop"
-    link "$REPO/systemd/quietloop.service"    "$CONFIG/systemd/user/quietloop.service"
+    copy_path "$REPO/hypr/hyprland.lua"            "$CONFIG/hypr/hyprland.lua"
+    copy_path "$REPO/hypr/conf"                    "$CONFIG/hypr/conf"
+    copy_path "$REPO/quickshell"                   "$CONFIG/quickshell/quietloop"
+    copy_path "$REPO/systemd/quietloop.service"    "$CONFIG/systemd/user/quietloop.service"
+
+    verify_copy "$REPO/hypr/hyprland.lua"          "$CONFIG/hypr/hyprland.lua"
+    verify_copy "$REPO/hypr/conf"                  "$CONFIG/hypr/conf"
+    verify_copy "$REPO/quickshell"                 "$CONFIG/quickshell/quietloop"
+    verify_copy "$REPO/systemd/quietloop.service"  "$CONFIG/systemd/user/quietloop.service"
 
     # Colour file the island rewrites; seeded once, never overwritten.
     if [[ ! -e "$CONFIG/hypr/quietloop-colors.lua" ]]; then
@@ -120,16 +204,18 @@ main() {
 
     systemctl --user daemon-reload || warn "could not reach systemd --user (fine if not in a session yet)"
 
+    live_check || die "files were copied, but the live check failed (see above)"
+
     info "done."
     cat <<MSG
 
 Next:
   1. Put wallpapers in ~/Pictures/wallpapers
-  2. Log in to Hyprland (start-hyprland), or if already inside:
+  2. If you installed outside a Hyprland session, log in to Hyprland or run:
        hyprctl reload && systemctl --user restart quietloop
   3. Super + Space opens the launcher, Super + W the wallpapers.
      Keys: $REPO/docs/KEYBINDINGS.md
-Logs:  journalctl --user -u quietloop -f
+Logs:  systemctl --user restart quietloop && journalctl --user -u quietloop -f
 MSG
 }
 

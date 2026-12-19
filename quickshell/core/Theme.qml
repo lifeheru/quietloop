@@ -8,7 +8,7 @@ Singleton {
     id: root
 
     // ── Colours (from the active palette) ───────────────────────────────────
-    readonly property var palette: Palettes.all[State.palette] || Palettes.all.anime
+    readonly property var palette: Palettes.all[Store.palette] || Palettes.all.anime
 
     readonly property color bg: Qt.color(palette.bg)
     readonly property color fg: Qt.color(palette.fg)

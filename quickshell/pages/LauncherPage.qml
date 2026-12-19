@@ -1,4 +1,5 @@
 import QtQuick
+import Qt.labs.folderlistmodel
 import Quickshell
 import Quickshell.Widgets
 import "../core"
@@ -32,6 +33,80 @@ Item {
         }
         scored.sort((a, b) => a.score - b.score || a.entry.name.localeCompare(b.entry.name));
         return scored.map(s => s.entry);
+    }
+
+    // Icon lookup: direct icon files outside the theme layout (for example
+    // ~/.local/share/icons/ai.opencode.png) are not found by QIcon themes.
+    // Scan those directories once, then fall back to Quickshell.iconPath.
+    readonly property var iconDirs: {
+        const home = Quickshell.env("HOME") || "";
+        const dirs = [];
+        const dataHome = Quickshell.env("XDG_DATA_HOME") || (home + "/.local/share");
+        dirs.push(dataHome + "/icons");
+        dirs.push(home + "/.icons");
+        const dataDirs = Quickshell.env("XDG_DATA_DIRS") || "/usr/local/share:/usr/share";
+        for (const d of dataDirs.split(":")) {
+            if (d === "") continue;
+            dirs.push(d + "/icons");
+            dirs.push(d + "/pixmaps");
+        }
+        return dirs;
+    }
+
+    property var directIcons: ({})
+
+    function addIcons(model, rank) {
+        const next = Object.assign({}, root.directIcons);
+        let changed = false;
+        for (let i = 0; i < model.count; i++) {
+            const file = String(model.get(i, "fileName"));
+            const dot = file.lastIndexOf(".");
+            const key = (dot > 0 ? file.slice(0, dot) : file).toLowerCase();
+            if (key === "") continue;
+            const old = next[key];
+            if (!old || rank < old.rank) {
+                next[key] = {
+                    url: model.get(i, "fileUrl").toString(),
+                    rank: rank
+                };
+                changed = true;
+            }
+        }
+        if (changed) root.directIcons = next;
+    }
+
+    function iconSource(icon) {
+        if (!icon) return Quickshell.iconPath("application-x-executable", "application-x-executable");
+        if (icon.startsWith("file://") || icon.startsWith("qrc:") || icon.startsWith("image://"))
+            return icon;
+        if (icon.startsWith("/")) return "file://" + icon;
+        const direct = root.directIcons[icon.toLowerCase()];
+        if (direct) return direct.url;
+        return Quickshell.iconPath(icon, "application-x-executable");
+    }
+
+    Item {
+        visible: false
+
+        Repeater {
+            model: root.iconDirs
+
+            Item {
+                id: scan
+                required property string modelData
+                required property int index
+
+                FolderListModel {
+                    id: scanModel
+                    folder: "file://" + scan.modelData
+                    nameFilters: ["*.png", "*.svg", "*.xpm"]
+                    showDirs: false
+                    showDotAndDotDot: false
+                    caseSensitive: false
+                    onStatusChanged: if (status === FolderListModel.Ready) root.addIcons(scanModel, scan.index)
+                }
+            }
+        }
     }
 
     function nav(dir) {
@@ -123,9 +198,7 @@ Item {
                 IconImage {
                     anchors.centerIn: parent
                     implicitSize: 26
-                    source: row.modelData.icon.startsWith("/")
-                        ? row.modelData.icon
-                        : Quickshell.iconPath(row.modelData.icon, "application-x-executable")
+                    source: root.iconSource(row.modelData.icon)
                 }
             }
 

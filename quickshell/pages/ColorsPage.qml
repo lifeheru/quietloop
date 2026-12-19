@@ -25,7 +25,7 @@ Item {
         if (name) Actions.applyPalette(name);
     }
 
-    Component.onCompleted: list.currentIndex = Math.max(0, shown.indexOf(State.palette))
+    Component.onCompleted: list.currentIndex = Math.max(0, shown.indexOf(Store.palette))
 
     Connections {
         target: Nav
@@ -131,7 +131,7 @@ Item {
                 }
 
                 Icon {
-                    visible: row.modelData === State.palette
+                    visible: row.modelData === Store.palette
                     name: "check"
                     size: 14
                     color: Theme.accent

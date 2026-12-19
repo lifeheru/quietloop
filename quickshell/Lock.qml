@@ -145,7 +145,7 @@ Scope {
 
                 Image {
                     anchors.fill: parent
-                    source: State.wallpaper !== "" ? "file://" + State.wallpaper : ""
+                    source: Store.wallpaper !== "" ? "file://" + Store.wallpaper : ""
                     fillMode: Image.PreserveAspectCrop
                     sourceSize.width: scene.width * 1.25
                     asynchronous: true

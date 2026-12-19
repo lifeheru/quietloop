@@ -31,7 +31,7 @@ Item {
             });
         }
         files = out;
-        const at = out.findIndex(f => f.path === State.wallpaper);
+        const at = out.findIndex(f => f.path === Store.wallpaper);
         list.currentIndex = at >= 0 ? at : 0;
     }
 
@@ -43,8 +43,8 @@ Item {
     function accept() {
         const f = shown[list.currentIndex];
         if (!f) return;
-        State.wallpaper = f.path;
-        State.save();
+        Store.wallpaper = f.path;
+        Store.save();
     }
 
     Connections {
@@ -54,7 +54,7 @@ Item {
 
     FolderListModel {
         id: folder
-        folder: "file://" + State.wallpaperDir
+        folder: "file://" + Store.wallpaperDir
         nameFilters: ["*.png", "*.jpg", "*.jpeg", "*.webp"]
         caseSensitive: false
         showDirs: false
@@ -138,7 +138,7 @@ Item {
                 }
 
                 Rectangle {
-                    visible: card.modelData.path === State.wallpaper
+                    visible: card.modelData.path === Store.wallpaper
                     anchors.top: parent.top
                     anchors.right: parent.right
                     anchors.margins: 10

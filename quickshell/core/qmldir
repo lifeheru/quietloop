@@ -1,5 +1,5 @@
 singleton Theme Theme.qml
-singleton State State.qml
+singleton Store Store.qml
 singleton Nav Nav.qml
 singleton Media Media.qml
 singleton Actions Actions.qml

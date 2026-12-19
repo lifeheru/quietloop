@@ -1,10 +1,15 @@
 import QtQuick
+import Quickshell
 import Quickshell.Hyprland
 import "core"
 
 // Hyprland global shortcuts. hypr/conf/binds/island.lua binds keys to
 // "quickshell:<name>"; the names must match. (The lock shortcut lives in Lock.qml.)
 Scope {
+    // Access the IPC singleton now so focusedMonitor is populated before the
+    // first shortcut arrives. GlobalShortcut does not initialize it by itself.
+    readonly property var focusedMonitor: Hyprland.focusedMonitor
+
     GlobalShortcut { name: "launcher";   description: "App launcher";          onPressed: Nav.toggle("launcher") }
     GlobalShortcut { name: "home";       description: "Clock and now playing"; onPressed: Nav.toggle("home") }
     GlobalShortcut { name: "media";      description: "Music";                 onPressed: Nav.toggle("media") }

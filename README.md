@@ -43,12 +43,15 @@ quickshell/               the whole shell, one process (qs -c quietloop)
   pages/*.qml             one file per page
   Lock.qml                lock screen (ext-session-lock + PAM)
   Wallpaper.qml           background, cross-fades
-  core/                   Theme (colours, sizes), State (saved choices), Nav, Media, Actions
+  core/                   Theme (colours, sizes), Store (saved choices), Nav, Media, Actions
 systemd/quietloop.service restarts the shell if it crashes
 ```
 
 The colour scheme is the one place the two halves meet: picking one in the island writes
 `~/.config/hypr/quietloop-colors.lua` and runs `hyprctl reload`.
+
+`install.sh` copies these files into `~/.config`; it does not symlink them. After pulling
+changes, re-run `./install.sh --no-packages` (or `./install.sh`) to update the copies.
 
 There is no custom binary and no Python. The only scripts are `install.sh` and the Lua config.
 
